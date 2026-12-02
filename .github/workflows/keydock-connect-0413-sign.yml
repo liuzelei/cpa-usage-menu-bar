@@ -1,9 +1,9 @@
-name: Sign KeyDock Connect v0.4.12
+name: Sign KeyDock Connect v0.4.13
 
 on:
   push:
-    branches: ["codex/sign-keydock-connect-v0.4.12"]
-    paths: [".github/workflows/keydock-connect-0412-sign.yml"]
+    branches: ["codex/sign-keydock-connect-v0.4.13"]
+    paths: [".github/workflows/keydock-connect-0413-sign.yml"]
 
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: yungor-ai/yungor-keydock-connect
-          ref: 1f802fc03eb640f61c07f7f3cc3e90d7b054f671
+          ref: db63d0930dced877d845f93dcc13963c33d25962
           persist-credentials: false
           path: keydock-connect
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
@@ -27,8 +27,8 @@ jobs:
         working-directory: keydock-connect
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 1f802fc03eb640f61c07f7f3cc3e90d7b054f671
-          test "$(cat VERSION)" = 0.4.12
+          test "$(git rev-parse HEAD)" = db63d0930dced877d845f93dcc13963c33d25962
+          test "$(cat VERSION)" = 0.4.13
       - name: Build and sign the KeyDock Apple Silicon DMG
         working-directory: keydock-connect
         shell: bash
@@ -72,6 +72,10 @@ jobs:
           signing=(--force --sign "$identity" --keychain "$keychain" --timestamp)
           codesign "${signing[@]}" --options runtime --identifier ai.yungor.keydock-connect.mihomo "$core"
           codesign --verify --strict "$core"
+          uv="$app/Contents/Helpers/uv"
+          codesign "${signing[@]}" --options runtime --identifier ai.yungor.keydock-connect.uv "$uv"
+          codesign --verify --strict "$uv"
+          "$uv" --version
           checksum=$(shasum -a 256 "$core")
           export MACOSX_DEPLOYMENT_TARGET=13.0
           export CGO_CFLAGS="${CGO_CFLAGS:--O2 -g} -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
@@ -122,7 +126,7 @@ jobs:
           (cd dist/macos && shasum -a 256 KeyDockConnect-macos-arm64.dmg > SHA256SUMS.txt)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: KeyDockConnect-v0.4.12-macos-arm64-notarized
+          name: KeyDockConnect-v0.4.13-macos-arm64-notarized
           path: |
             keydock-connect/dist/macos/KeyDockConnect-macos-arm64.dmg
             keydock-connect/dist/macos/SHA256SUMS.txt
