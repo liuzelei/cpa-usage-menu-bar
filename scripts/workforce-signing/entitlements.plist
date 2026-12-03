@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <!-- Trusted hardened-runtime entitlements for the AI Workforce Electron
+         app: JIT is what V8 needs on arm64. Nothing else is granted; this
+         file is applied to the main app and helper executables via
+         optionsForFile, and audited after signing. -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+  </dict>
+</plist>

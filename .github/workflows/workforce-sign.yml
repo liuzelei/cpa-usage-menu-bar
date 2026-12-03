@@ -1,0 +1,148 @@
+# Private macOS signing worker for yungor-ai/yungor-workforce (AI Workforce, universal Electron).
+#
+# Contract summary (full details in scripts/workforce-signing/README.md):
+#   - Queue is the source-less private repo yungor-ai/workforce-macos-signing-queue,
+#     read/written only through the GitHub Contents/Git Data HTTPS API with a short-lived
+#     GitHub App token (vars.WORKFORCE_SIGNING_APP_ID / secrets.WORKFORCE_SIGNING_APP_KEY).
+#     No SSH deploy keys, no git checkout of queue content, no artifacts, no public writes.
+#   - The OIDC signing-entitlement proof (request field "proof") is verified by the
+#     independently-contributed scripts/workforce-signing/verify-proof.mjs on the Mac,
+#     strictly before download/processing/signing, using vars.WORKFORCE_RELEASE_ACTOR_IDS.
+#   - The macOS runner only boots when triage found a pending, unexpired request, and
+#     every expensive step is gated on the prepare step's `ready` output, so expired /
+#     refreshed / settled requests are reliable no-ops (no failure receipts, no token
+#     minting, no Apple secrets).
+#
+# Pinned actions (commit == version):
+#   - actions/checkout              08c6903cd8c0fde910a37f88322edcfb5dd907a8  v5.0.0
+#   - actions/create-github-app-token f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc v3.4.0
+#   - actions/setup-node            49933ea5288caeca8642d1e84afbd3f7d6820020  v4.4.0
+
+name: workforce-sign
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workforce-sign
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    if: github.repository == 'liuzelei/cpa-usage-menu-bar' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      work: ${{ steps.decide.outputs.work }}
+    steps:
+      - name: Check out signer sources
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Mint queue read token
+        id: queue_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.WORKFORCE_SIGNING_APP_ID }}
+          private-key: ${{ secrets.WORKFORCE_SIGNING_APP_KEY }}
+          owner: yungor-ai
+          repositories: workforce-macos-signing-queue
+          permission-contents: read
+
+      - name: Decide whether a signing request is pending
+        id: decide
+        env:
+          WORKFORCE_SIGNING_QUEUE_TOKEN: ${{ steps.queue_token.outputs.token }}
+        run: python3 scripts/workforce-signing/triage.py
+
+  sign:
+    if: >-
+      github.repository == 'liuzelei/cpa-usage-menu-bar' &&
+      github.ref == 'refs/heads/main' &&
+      needs.triage.outputs.work == 'true'
+    needs: triage
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out signer sources
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Install pinned Node.js for the signer toolchain
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Mint queue read token
+        id: queue_token_read
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.WORKFORCE_SIGNING_APP_ID }}
+          private-key: ${{ secrets.WORKFORCE_SIGNING_APP_KEY }}
+          owner: yungor-ai
+          repositories: workforce-macos-signing-queue
+          permission-contents: read
+
+      - name: Verify request, proof and receipt state
+        id: prepare
+        env:
+          WORKFORCE_SIGNING_QUEUE_TOKEN: ${{ steps.queue_token_read.outputs.token }}
+          WORKFORCE_RELEASE_ACTOR_IDS: ${{ vars.WORKFORCE_RELEASE_ACTOR_IDS }}
+        run: python3 scripts/workforce-signing/worker_prepare.py
+
+      - name: Download and verify the input bundle
+        if: steps.prepare.outputs.ready == 'true' && success()
+        env:
+          WORKFORCE_SIGNING_QUEUE_TOKEN: ${{ steps.queue_token_read.outputs.token }}
+        run: python3 scripts/workforce-signing/worker_fetch_input.py
+
+      - name: Extract and verify the app bundle
+        if: steps.prepare.outputs.ready == 'true' && success()
+        run: python3 scripts/workforce-signing/worker_verify_bundle.py
+
+      - name: Install pinned signer toolchain
+        if: steps.prepare.outputs.ready == 'true' && success()
+        working-directory: scripts/workforce-signing/signer-tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Sign, notarize and package
+        if: steps.prepare.outputs.ready == 'true' && success()
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: python3 scripts/workforce-signing/worker_sign.py
+
+      - name: Mint queue write token
+        if: steps.prepare.outputs.ready == 'true' && !cancelled()
+        id: queue_token_write
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.WORKFORCE_SIGNING_APP_ID }}
+          private-key: ${{ secrets.WORKFORCE_SIGNING_APP_KEY }}
+          owner: yungor-ai
+          repositories: workforce-macos-signing-queue
+          permission-contents: write
+
+      - name: Upload result and write receipt
+        if: steps.prepare.outputs.ready == 'true' && success()
+        env:
+          WORKFORCE_SIGNING_QUEUE_TOKEN: ${{ steps.queue_token_write.outputs.token }}
+        run: python3 scripts/workforce-signing/worker_publish.py
+
+      - name: Record permanent failure
+        if: steps.prepare.outputs.ready == 'true' && failure()
+        env:
+          WORKFORCE_SIGNING_QUEUE_TOKEN: ${{ steps.queue_token_write.outputs.token }}
+        run: python3 scripts/workforce-signing/worker_record_failure.py
